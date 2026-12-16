@@ -1,0 +1,14 @@
+{
+  "last_release": "2026-11-18.0",
+  "last_run": "2026-12-16T11:38:12.782455+00:00",
+  "theme": "places",
+  "type": "place",
+  "bbox": {
+    "xmin": 27.0,
+    "ymin": -30.7,
+    "xmax": 29.5,
+    "ymax": -28.5
+  },
+  "backend": "geojsonseq",
+  "output": "C:\\Users\\Nku Chambers\\OneDrive\\Documents\\Downloads\\files (14)\\lesotho_places.jsonl"
+}

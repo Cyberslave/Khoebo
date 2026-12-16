@@ -1,0 +1,33 @@
+# One URL per line: Lesotho business websites or listing pages you are allowed to crawl.
+# Lines starting with # are ignored. Only add sites whose terms and robots.txt permit crawling.
+# Do NOT add Google Maps or Facebook; they forbid scraping.
+
+# Lesotho Business Directory Crawler Seeds
+# Compiled for business directory crawler
+# Format: one URL per line
+# Lines starting with # are comments
+
+# --- Core Local Directories (Priority 1) ---
+https://www.bapatsa.com/
+https://www.yellowpages.co.ls/
+https://yellowbookafrica.com/lesotho/
+https://www.govonline.co.ls/
+https://selibeng.com/
+https://www.lesothoyp.com/
+https://government.co.ls/
+https://www.magnevo.io/
+https://www.lca.org.ls/
+https://www.centralbank.org.ls/
+https://www.lesotho-info.co.za/
+https://www.obfc.org.ls/
+
+# --- Telecom / Utility Company Pages (Priority 2) ---
+https://www.leo.co.ls/
+https://www.etl.co.ls/
+https://www.vodacom.co.ls/
+
+# --- Industry / Trade Associations (Priority 2) ---
+https://www.lesothotextiles.com/
+
+# --- Government / Registry (Reference only - not a crawl target) ---
+# https://businessregistrations.gov.ls/   (application portal, not public directory)
