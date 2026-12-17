@@ -647,16 +647,50 @@ _git_lock   = None
 
 def _git_autosave_once():
     """Stage, commit, push. Silent on failure. Returns True if pushed."""
+    # Ensure Git identity exists (Render container has none by default)
     subprocess.run(
-      ["git", "-C", GIT_REPO_DIR, "config", "user.email", "autosave@khoebo.local"],
-    capture_output=True, text=True, timeout=30)
+        ["git", "-C", GIT_REPO_DIR, "config", "user.email", "autosave@khoebo.local"],
+        capture_output=True, text=True, timeout=30)
     subprocess.run(
-    ["git", "-C", GIT_REPO_DIR, "config", "user.name", "Khoebo Autosave"],
-    capture_output=True, text=True, timeout=30)
+        ["git", "-C", GIT_REPO_DIR, "config", "user.name", "Khoebo Autosave"],
+        capture_output=True, text=True, timeout=30)
+
     try:
         if not os.path.isdir(os.path.join(GIT_REPO_DIR, ".git")):
             log.warning("git autosave: not a git repo at %s", GIT_REPO_DIR)
             return False
+
+        # Always ensure 'origin' exists before anything else
+        r = subprocess.run(
+            ["git", "-C", GIT_REPO_DIR, "remote", "get-url", "origin"],
+            capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            # origin missing — try to add it
+            if not GIT_REPO_URL:
+                log.warning(
+                    "git autosave: origin missing and GIT_REPO_URL not set "
+                    "(token=%s user=%s url=%s)",
+                    bool(GIT_TOKEN), GIT_USERNAME, bool(GIT_REPO_URL))
+                return False
+            subprocess.run(
+                ["git", "-C", GIT_REPO_DIR, "remote", "add", "origin", GIT_REPO_URL],
+                capture_output=True, text=True, timeout=30)
+            log.info("git autosave: added origin remote")
+
+        # If auth vars present, set origin URL with token embedded
+        if GIT_TOKEN and GIT_USERNAME and GIT_REPO_URL:
+            auth_url = GIT_REPO_URL.replace(
+                "https://",
+                f"https://{GIT_USERNAME}:{GIT_TOKEN}@"
+            )
+            subprocess.run(
+                ["git", "-C", GIT_REPO_DIR, "remote", "set-url", "origin", auth_url],
+                capture_output=True, text=True, timeout=30)
+        else:
+            log.info(
+                "git autosave: auth vars incomplete "
+                "(token=%s user=%s url=%s) — pushing without auth",
+                bool(GIT_TOKEN), GIT_USERNAME, bool(GIT_REPO_URL))
 
         r = subprocess.run(
             ["git", "-C", GIT_REPO_DIR, "add", "-A"],
@@ -680,16 +714,6 @@ def _git_autosave_once():
         if r.returncode != 0:
             log.warning("git commit failed: %s", (r.stderr or r.stdout)[-200:])
             return False
-
-                # PUSH-ON-WRITE AUTH: set remote URL with token before pushing
-        if GIT_TOKEN and GIT_USERNAME and GIT_REPO_URL:
-            auth_url = GIT_REPO_URL.replace(
-                "https://",
-                f"https://{GIT_USERNAME}:{GIT_TOKEN}@"
-            )
-            subprocess.run(
-                ["git", "-C", GIT_REPO_DIR, "remote", "set-url", "origin", auth_url],
-                capture_output=True, text=True, timeout=30)
 
         r = subprocess.run(
             ["git", "-C", GIT_REPO_DIR, "push", "origin", GIT_BRANCH],
