@@ -265,7 +265,7 @@ def add():
             "latitude,longitude,source,status) VALUES(?,?,?,?,?,?,?,?,?,?, 'user','pending')",
             (name, cat, desc, town, addr, phone, email, web, lat, lng))
         db().commit()
-        flash("Thank you! Your business will appear after review.")
+        flash("Thank you! It goes live about 30 minutes after a quick check.")
         return redirect(url_for("index"))
     return render_template("add.html")
 
@@ -470,7 +470,7 @@ T["index.html"] = """{% extends "base.html" %}
 <button>Search</button></form>
 <h2>{{ heading or ('Results' if (q or category or town) else 'Businesses in Lesotho') }}
   <small>({{ pg.total }})</small></h2>
-{% set qs = ('q=' ~ (q|urlencode) ~ '&category=' ~ (category|urlencode) ~ '&town=' ~ (town|urlencode)) %}
+{% set qs = ('q=' ~ (q|urlencode) ~ '&category=' ~ (category|urlencode) ~ '&town=' ~ (town|urlencode) ~ '&') %}
 <div class="grid"><div>
 {% for r in rows %}
  {% if loop.index == 4 %}<div class="card">{% include "adslot.html" %}</div>{% endif %}
@@ -598,6 +598,9 @@ def _start_bg_once():
 def cli_init_db():
     init_db(); print("DB initialized at", DB)
 
+import moderation; moderation.register(app)
+import admin_tools; admin_tools.register(app)
+import mapping; mapping.register(app)
 if __name__ == "__main__":
     init_db()
     if osm_sync and os.environ.get("OSM_SYNC", "1").lower() in ("1", "true", "yes"):
