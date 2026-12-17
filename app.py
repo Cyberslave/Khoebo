@@ -28,6 +28,10 @@ GIT_AUTOSAVE_MSG   = os.environ.get("GIT_AUTOSAVE_MSG", "autosave")
 GIT_REPO_DIR       = os.environ.get("GIT_REPO_DIR",
                                     os.path.dirname(os.path.abspath(__file__)))
 GIT_LOCK_FILE      = os.environ.get("GIT_LOCK_FILE", "/tmp/khoebo-git.lock")
+GIT_TOKEN     = os.environ.get("GIT_TOKEN", "")
+GIT_USERNAME  = os.environ.get("GIT_USERNAME", "")
+GIT_REPO_URL  = os.environ.get("GIT_REPO_URL", "")
+GIT_BRANCH    = os.environ.get("GIT_BRANCH", "main")
 
 # Fail hard in production on default secrets
 if IS_PROD:
@@ -671,8 +675,18 @@ def _git_autosave_once():
             log.warning("git commit failed: %s", (r.stderr or r.stdout)[-200:])
             return False
 
+                # PUSH-ON-WRITE AUTH: set remote URL with token before pushing
+        if GIT_TOKEN and GIT_USERNAME and GIT_REPO_URL:
+            auth_url = GIT_REPO_URL.replace(
+                "https://",
+                f"https://{GIT_USERNAME}:{GIT_TOKEN}@"
+            )
+            subprocess.run(
+                ["git", "-C", GIT_REPO_DIR, "remote", "set-url", "origin", auth_url],
+                capture_output=True, text=True, timeout=30)
+
         r = subprocess.run(
-            ["git", "-C", GIT_REPO_DIR, "push"],
+            ["git", "-C", GIT_REPO_DIR, "push", "origin", GIT_BRANCH],
             capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             log.warning("git push failed: %s", (r.stderr or r.stdout)[-300:])
