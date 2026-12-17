@@ -273,6 +273,7 @@ def add():
             "latitude,longitude,source,status) VALUES(?,?,?,?,?,?,?,?,?,?, 'user','pending')",
             (name, cat, desc, town, addr, phone, email, web, lat, lng))
         db().commit()
+        push_now()  # PUSH-ON-WRITE HOOK
         flash("Thank you! It goes live about 30 minutes after a quick check.")
         return redirect(url_for("index"))
     return render_template("add.html")
@@ -336,6 +337,7 @@ def admin_action(bid, action):
     if not sql: abort(400)
     db().execute(sql, (bid,)); db().commit()
     _audit(action, bid)
+    push_now()  # PUSH-ON-WRITE HOOK
     return redirect(url_for("admin"))
 
 @app.post("/admin/bulk/<action>")
@@ -346,6 +348,7 @@ def admin_bulk(action):
     if not sql: abort(400)
     cur = db().execute(sql); db().commit()
     _audit("bulk_" + action, None, f"rowcount={cur.rowcount}")
+    push_now()  # PUSH-ON-WRITE HOOK
     past = {"approve": "approved", "delete": "deleted"}[action]
     flash(f"{cur.rowcount} listings {past}.")
     return redirect(url_for("admin"))
@@ -361,6 +364,24 @@ def admin_sync_osm():
     _audit("sync_osm", None, "manual")
     flash("OSM sync started in background. Check logs / sync_runs in a minute.")
     return redirect(url_for("admin"))
+
+# PUSH-ON-WRITE HOOK (added by apply_push_on_write.py)
+@app.post("/admin/save-github")
+def admin_save_github():
+    if not session.get("admin"): abort(403)
+    _audit("save_github", None, "manual")
+    import threading
+    def _run():
+        try:
+            ok = _git_autosave_once()
+            if not ok:
+                log.info("manual save-github: nothing pushed")
+        except Exception:
+            log.exception("manual save-github failed")
+    threading.Thread(target=_run, daemon=True).start()
+    flash("Save to GitHub started. Check logs in a few seconds.")
+    return redirect(url_for("admin"))
+
 
 @app.route("/logout")
 def logout():
@@ -550,10 +571,16 @@ T["admin.html"] = """{% extends "base.html" %}{% block body %}
 inserted {{ last_sync.inserted }}, skipped {{ last_sync.skipped }}
 {% if last_sync.error %} (error: {{ last_sync.error }}){% endif %}</p>
 {% endif %}
-<form method="post" action="/admin/sync-osm" style="margin-bottom:1rem">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <button type="submit">Sync from OpenStreetMap now</button>
-</form>
+<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem">
+  <form method="post" action="/admin/sync-osm">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">Sync from OpenStreetMap now</button>
+  </form>
+  <form method="post" action="/admin/save-github">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">Save to GitHub now</button>
+  </form>
+</div>
 
 <h2>Pending ({{ p_pg.total }})</h2>
 {% if pending %}
@@ -667,6 +694,16 @@ def _git_autosave_loop():
             _git_autosave_once()
         except Exception:
             log.exception("git autosave loop error")
+
+
+# PUSH-ON-WRITE HOOK (added by apply_push_on_write.py)
+def push_now():
+    """Fire-and-forget push after a DB write. Never blocks the request."""
+    try:
+        import threading
+        threading.Thread(target=_git_autosave_once, daemon=True).start()
+    except Exception as e:
+        log.warning("push_now failed to spawn: %s", e)
 
 
 def start_git_autosave():
