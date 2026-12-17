@@ -1,6 +1,6 @@
 # app.py — Khoebo Lesotho (fully patched)
-import os, sqlite3, secrets, hmac, time, logging
-from datetime import timedelta
+import os, sqlite3, secrets, hmac, time, logging, subprocess
+from datetime import timedelta, datetime, timezone
 from flask import (Flask, request, redirect, url_for, render_template, g,
                    abort, Response, session, flash)
 from jinja2 import DictLoader, FileSystemLoader, ChoiceLoader
@@ -20,6 +20,14 @@ PER_PAGE_PUBLIC    = int(os.environ.get("PER_PAGE_PUBLIC", "50"))
 PER_PAGE_ADMIN     = int(os.environ.get("PER_PAGE_ADMIN", "100"))
 MAX_PER_PAGE       = 200
 SITEMAP_PAGE_SIZE  = 45000
+
+# GitHub autosave
+GIT_AUTOSAVE       = os.environ.get("GIT_AUTOSAVE", "1").lower() in ("1", "true", "yes")
+GIT_AUTOSAVE_MINS  = int(os.environ.get("GIT_AUTOSAVE_MINUTES", "30"))
+GIT_AUTOSAVE_MSG   = os.environ.get("GIT_AUTOSAVE_MSG", "autosave")
+GIT_REPO_DIR       = os.environ.get("GIT_REPO_DIR",
+                                    os.path.dirname(os.path.abspath(__file__)))
+GIT_LOCK_FILE      = os.environ.get("GIT_LOCK_FILE", "/tmp/khoebo-git.lock")
 
 # Fail hard in production on default secrets
 if IS_PROD:
@@ -593,10 +601,97 @@ def _start_bg_once():
     _bg_started = True
     if osm_sync and os.environ.get("OSM_SYNC", "1").lower() in ("1", "true", "yes"):
         osm_sync.start_background_sync()
+    start_git_autosave()
 
 @app.cli.command("init-db")
 def cli_init_db():
     init_db(); print("DB initialized at", DB)
+
+# ============================================================
+# GITHUB AUTOSAVE
+# ============================================================
+_git_thread = None
+_git_stop   = None
+_git_lock   = None
+
+def _git_autosave_once():
+    """Stage, commit, push. Silent on failure. Returns True if pushed."""
+    try:
+        if not os.path.isdir(os.path.join(GIT_REPO_DIR, ".git")):
+            log.warning("git autosave: not a git repo at %s", GIT_REPO_DIR)
+            return False
+
+        r = subprocess.run(
+            ["git", "-C", GIT_REPO_DIR, "add", "-A"],
+            capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            log.warning("git add failed: %s", (r.stderr or r.stdout)[-200:])
+            return False
+
+        r = subprocess.run(
+            ["git", "-C", GIT_REPO_DIR, "status", "--porcelain"],
+            capture_output=True, text=True, timeout=30)
+        if not (r.stdout or "").strip():
+            log.info("git autosave: nothing to commit")
+            return False
+
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        msg = f"{GIT_AUTOSAVE_MSG} {ts}"
+        r = subprocess.run(
+            ["git", "-C", GIT_REPO_DIR, "commit", "-m", msg],
+            capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            log.warning("git commit failed: %s", (r.stderr or r.stdout)[-200:])
+            return False
+
+        r = subprocess.run(
+            ["git", "-C", GIT_REPO_DIR, "push"],
+            capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            log.warning("git push failed: %s", (r.stderr or r.stdout)[-300:])
+            return False
+
+        log.info("git autosave: pushed (%s)", msg)
+        return True
+    except Exception as e:
+        log.warning("git autosave failed (silent): %s", e)
+        return False
+
+
+def _git_autosave_loop():
+    global _git_stop
+    import threading
+    _git_stop = threading.Event()
+    while not _git_stop.wait(GIT_AUTOSAVE_MINS * 60):
+        try:
+            _git_autosave_once()
+        except Exception:
+            log.exception("git autosave loop error")
+
+
+def start_git_autosave():
+    global _git_thread, _git_lock
+    import threading
+    if _git_thread and _git_thread.is_alive():
+        return
+    if not GIT_AUTOSAVE:
+        log.info("git autosave disabled (GIT_AUTOSAVE=0)")
+        return
+    if not os.path.isdir(os.path.join(GIT_REPO_DIR, ".git")):
+        log.warning("git autosave: not a git repo at %s — skipped", GIT_REPO_DIR)
+        return
+    try:
+        import fcntl
+        _git_lock = open(GIT_LOCK_FILE, "w")
+        fcntl.flock(_git_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _git_thread = threading.Thread(
+            target=_git_autosave_loop, name="git-autosave", daemon=True)
+        _git_thread.start()
+        log.info("git autosave thread started (interval=%dm, repo=%s)",
+                 GIT_AUTOSAVE_MINS, GIT_REPO_DIR)
+    except (ImportError, BlockingIOError, OSError) as e:
+        log.info("git autosave: another worker holds the lock or fcntl unavailable (%s)", e)
+
 
 import moderation; moderation.register(app)
 import admin_tools; admin_tools.register(app)
@@ -605,4 +700,5 @@ if __name__ == "__main__":
     init_db()
     if osm_sync and os.environ.get("OSM_SYNC", "1").lower() in ("1", "true", "yes"):
         osm_sync.start_background_sync()
+    start_git_autosave()
     app.run(debug=os.environ.get("FLASK_DEBUG") == "1")
