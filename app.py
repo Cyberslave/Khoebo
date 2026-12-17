@@ -686,11 +686,36 @@ def _git_autosave_once():
                     "git autosave: origin missing and GIT_REPO_URL not set "
                     "(token=%s user=%s url=%s)",
                     bool(GIT_TOKEN), GIT_USERNAME, bool(GIT_REPO_URL))
-                return False
+                return False       
+        r = subprocess.run(
+            ["git", "-C", GIT_REPO_DIR, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, timeout=30)
+        current_branch = (r.stdout or "").strip()
+        if current_branch == "HEAD":
+            # Detached — checkout the target branch (create it if it doesn't exist)
+            r = subprocess.run(
+                ["git", "-C", GIT_REPO_DIR, "checkout", GIT_BRANCH],
+                capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                # branch doesn't exist locally — create it from current detached HEAD
+                subprocess.run(
+                    ["git", "-C", GIT_REPO_DIR, "checkout", "-B", GIT_BRANCH],
+                    capture_output=True, text=True, timeout=30)
+            log.info("git autosave: switched from detached HEAD to %s", GIT_BRANCH)
+
+
+
+
+          
             subprocess.run(
                 ["git", "-C", GIT_REPO_DIR, "remote", "add", "origin", GIT_REPO_URL],
                 capture_output=True, text=True, timeout=30)
             log.info("git autosave: added origin remote")
+          
+
+
+
+      
 
         # If auth vars present, set origin URL with token embedded
         if GIT_TOKEN and GIT_USERNAME and GIT_REPO_URL:
