@@ -386,6 +386,21 @@ def admin_save_github():
     flash("Save to GitHub started. Check logs in a few seconds.")
     return redirect(url_for("admin"))
 
+@app.route("/admin/git-debug")
+def admin_git_debug():
+    if not session.get("admin"): abort(403)
+    import subprocess
+    out = []
+    for cmd in [
+        ["git", "-C", GIT_REPO_DIR, "remote", "-v"],
+        ["git", "-C", GIT_REPO_DIR, "log", "--oneline", "-10"],
+        ["git", "-C", GIT_REPO_DIR, "status"],
+        ["git", "-C", GIT_REPO_DIR, "branch", "-vv"],
+    ]:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        out.append(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}")
+    return Response("\n\n".join(out), mimetype="text/plain")
+
 
 @app.route("/logout")
 def logout():
