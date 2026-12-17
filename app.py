@@ -647,6 +647,12 @@ _git_lock   = None
 
 def _git_autosave_once():
     """Stage, commit, push. Silent on failure. Returns True if pushed."""
+    subprocess.run(
+      ["git", "-C", GIT_REPO_DIR, "config", "user.email", "autosave@khoebo.local"],
+    capture_output=True, text=True, timeout=30)
+    subprocess.run(
+    ["git", "-C", GIT_REPO_DIR, "config", "user.name", "Khoebo Autosave"],
+    capture_output=True, text=True, timeout=30)
     try:
         if not os.path.isdir(os.path.join(GIT_REPO_DIR, ".git")):
             log.warning("git autosave: not a git repo at %s", GIT_REPO_DIR)
