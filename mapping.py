@@ -49,7 +49,7 @@ ADD = """{% extends "base.html" %}{% block body %}<div class="card"><h2>Add your
 <form method="post" id="f"><input type="hidden" name="csrf" value="{{ csrf }}"><input class="hp" name="website_hp" tabindex="-1" autocomplete="off">
 <label>Business name * (shown on the pin)</label><input name="name" id="nm" required>
 <label>Category</label><select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select>
-<label>Town</label><select name="town">{% for t in towns %}<option>{{ t }}</option>{% endfor %}</select>
+<label>District</label><select name="district">{% for t in towns %}<option>{{ t }}</option>{% endfor %}</select>
 <label>Description</label><textarea name="description" rows="3"></textarea>
 <label>Address</label><input name="address"><label>Phone</label><input name="phone"><label>Email</label><input name="email"><label>Website</label><input name="website">
 <label>Drop a pin on your business * (switch to Satellite, click the map, drag the pin to adjust)</label>
@@ -88,7 +88,7 @@ def register(app):
             c.execute("INSERT INTO businesses(name,category,description,town,address,phone,email,website,latitude,longitude,source,status,osm_consent)"
                       " VALUES(?,?,?,?,?,?,?,?,?,?,'user','pending',?)",
                       (S(f["name"], 120), f["category"] if f.get("category") in CATS else "Other", S(f.get("description"), 500),
-                       f["town"] if f.get("town") in TOWNS else "Other", S(f.get("address"), 200), S(f.get("phone"), 40),
+                       f["town"] if f.get("district") or f.get("town") in TOWNS else "Other", S(f.get("address"), 200), S(f.get("phone"), 40),
                        S(f.get("email"), 120), S(f.get("website"), 200), lat, lng, 1 if f.get("osm_consent") else 0))
             c.commit(); c.close()
             flash("Thank you! Your business goes live about 30 minutes after a quick check.")
@@ -97,3 +97,5 @@ def register(app):
     app.view_functions["add"] = add_view   # replaces the original /add handler
 
     if TOKEN and not os.environ.get("KHOEBO_NO_BG"): threading.Thread(target=loop, daemon=True).start()
+
+# DISTRICT-FIX applied

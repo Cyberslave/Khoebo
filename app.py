@@ -44,8 +44,19 @@ if IS_PROD:
 
 CATEGORIES = ["Restaurants & Food", "Hotels & Lodging", "Shops", "Health",
               "Banks & Finance", "Fuel & Transport", "Education", "Services", "Other"]
-TOWNS = ["Maseru", "Teyateyaneng", "Leribe", "Mafeteng", "Mohale's Hoek", "Quthing",
-         "Qacha's Nek", "Mokhotlong", "Thaba-Tseka", "Butha-Buthe", "Roma", "Other"]
+
+# FINAL PATCH: districts rename + auto-approve sync + auto-delete outside
+DISTRICTS = ["Maseru", "Teyateyaneng", "Leribe", "Mafeteng", "Mohale's Hoek", "Quthing",
+             "Qacha's Nek", "Mokhotlong", "Thaba-Tseka", "Butha-Buthe", "Roma", "Other"]
+# Backwards-compat alias so any leftover reference to TOWNS still works
+TOWNS = DISTRICTS
+
+# Auto-approve flag for OSM/Overture sync (only for listings inside Lesotho)
+AUTO_APPROVE_SYNC = os.environ.get("AUTO_APPROVE_SYNC", "1").lower() in ("1", "true", "yes")
+# Auto-delete anything whose coordinates are outside Lesotho
+AUTO_DELETE_OUTSIDE = os.environ.get("AUTO_DELETE_OUTSIDE", "1").lower() in ("1", "true", "yes")
+# Lesotho bbox (west, south, east, north)
+LS_BBOX = (27.0, -30.7, 29.5, -28.5)
 
 # ============================================================
 # APP + LOGGING
@@ -189,9 +200,65 @@ def pager(total, page, per_page):
                 end=min(page * per_page, total))
 
 # ============================================================
+# FINAL PATCH: geofence + sync auto-approve/auto-delete
+# ============================================================
+def _in_lesotho(lat, lng):
+    """True if the point lies inside Lesotho's bounding box."""
+    if lat is None or lng is None:
+        return False
+    try:
+        lat = float(lat); lng = float(lng)
+    except (TypeError, ValueError):
+        return False
+    w, s, e, n = LS_BBOX
+    return w <= lng <= e and s <= lat <= n
+
+
+def _geofence_sweep():
+    """Delete any business with coordinates outside Lesotho.
+       Only touches listings that have coordinates — listings with NULL
+       lat/lng are left alone (they can't be verified either way)."""
+    if not AUTO_DELETE_OUTSIDE:
+        return 0
+    rows = db().execute(
+        "SELECT id, latitude, longitude FROM businesses "
+        "WHERE latitude IS NOT NULL OR longitude IS NOT NULL").fetchall()
+    deleted = 0
+    for r in rows:
+        if not _in_lesotho(r["latitude"], r["longitude"]):
+            db().execute("DELETE FROM businesses WHERE id=?", (r["id"],))
+            deleted += 1
+    if deleted:
+        db().commit()
+        log.info("geofence sweep: deleted %d listings outside Lesotho", deleted)
+    return deleted
+
+
+def _auto_approve_sync():
+    """Approve pending OSM/Overture listings that are inside Lesotho."""
+    if not AUTO_APPROVE_SYNC:
+        return 0
+    rows = db().execute(
+        "SELECT id, latitude, longitude FROM businesses "
+        "WHERE status='pending' AND source IN ('osm','overture')").fetchall()
+    approved = 0
+    for r in rows:
+        if _in_lesotho(r["latitude"], r["longitude"]):
+            db().execute("UPDATE businesses SET status='approved' WHERE id=?",
+                         (r["id"],))
+            approved += 1
+    if approved:
+        db().commit()
+        log.info("sync auto-approve: %d listings approved", approved)
+    return approved
+
+
+# ============================================================
 # SEARCH (paginated + real total)
 # ============================================================
-def search(q="", category="", town="", page=1, per_page=None):
+def search(q="", category="", district="", page=1, per_page=None):
+    # FINAL PATCH: "district" replaces "town" in the signature.
+    # Underlying DB column is still called `town` (no schema change needed).
     per_page = per_page or PER_PAGE_PUBLIC
     where, args = "1=1", []
     if not ALLOW_UNAPPROVED:
@@ -200,7 +267,7 @@ def search(q="", category="", town="", page=1, per_page=None):
         where += " AND (name LIKE ? OR description LIKE ? OR category LIKE ? OR address LIKE ?)"
         args += [f"%{q}%"] * 4
     if category: where += " AND category=?"; args.append(category)
-    if town:     where += " AND town=?";     args.append(town)
+    if district: where += " AND town=?";     args.append(district)
 
     total = db().execute(f"SELECT COUNT(*) FROM businesses WHERE {where}", args).fetchone()[0]
     rows = db().execute(
@@ -213,33 +280,38 @@ def search(q="", category="", town="", page=1, per_page=None):
 
 @app.context_processor
 def inject():
-    return dict(site=SITE_NAME, categories=CATEGORIES, towns=TOWNS,
+    return dict(site=SITE_NAME, categories=CATEGORIES, towns=DISTRICTS,
+                districts=DISTRICTS,
                 adsense=ADSENSE_CLIENT, tagline=TAGLINE,
                 admin=session.get("admin"), csrf=session.get("csrf", ""),
                 allow_unapproved=ALLOW_UNAPPROVED,
                 PER_PAGE_PUBLIC=PER_PAGE_PUBLIC, PER_PAGE_ADMIN=PER_PAGE_ADMIN)
 
-def render_results(q, category, town, heading=None):
+def render_results(q, category, district, heading=None):
     page = _page(); per_page = _per_page(PER_PAGE_PUBLIC)
-    rows, total = search(q, category, town, page, per_page)
+    rows, total = search(q, category, district, page, per_page)
     pg = pager(total, page, per_page)
     pins = [dict(id=r["id"], n=r["name"], lat=r["latitude"], lng=r["longitude"])
             for r in rows if r["latitude"] and r["longitude"]]
     return render_template("index.html", rows=rows, pins=pins, q=q,
-                           category=category, town=town, heading=heading, pg=pg)
+                           category=category, district=district,
+                           heading=heading, pg=pg)
 
 # ============================================================
 # ROUTES
 # ============================================================
 @app.route("/")
 def index():
+    # FINAL PATCH: accept ?district= (also keep ?town= for old links)
+    district = request.args.get("district") or request.args.get("town", "")
     return render_results(request.args.get("q", "").strip(),
                           request.args.get("category", ""),
-                          request.args.get("town", ""))
+                          district)
 
 @app.route("/browse/<category>/<town>")
 def browse(category, town):
-    if category not in CATEGORIES or town not in TOWNS:
+    # Route URL keeps <town> so old links don't break; treat it as district
+    if category not in CATEGORIES or town not in DISTRICTS:
         abort(404)
     return render_results("", category, town, f"{category} in {town}")
 
@@ -263,9 +335,9 @@ def add():
         name  = _str(f.get("name"), 120)
         desc  = _str(f.get("description"), 500)
         cat   = _str(f.get("category"), 60) or "Other"
-        town  = _str(f.get("town"), 60) or "Other"
-        if cat  not in CATEGORIES: cat  = "Other"
-        if town not in TOWNS:      town = "Other"
+        town  = _str(f.get("district") or f.get("town"), 60) or "Other"
+        if cat  not in CATEGORIES:  cat  = "Other"
+        if town not in DISTRICTS:   town = "Other"
         addr  = _str(f.get("address"), 200)
         phone = _str(f.get("phone"), 40)
         email = _str(f.get("email"), 120)
@@ -328,6 +400,18 @@ def admin():
     last_sync = db().execute(
         "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
 
+    # FINAL PATCH: sweep on every admin visit so outside listings disappear quickly
+    _geofence_sweep()
+    _auto_approve_sync()
+
+    # Re-fetch counts after the sweep (numbers may have changed)
+    pending_total = db().execute(
+        "SELECT COUNT(*) FROM businesses WHERE status='pending'").fetchone()[0]
+    live_total = db().execute(
+        "SELECT COUNT(*) FROM businesses WHERE status='approved'").fetchone()[0]
+    p_pg = pager(pending_total, pending_page, per_page)
+    l_pg = pager(live_total, live_page, per_page)
+
     return render_template("admin.html", pending=pending, live=live,
                            p_pg=p_pg, l_pg=l_pg, last_sync=last_sync)
 
@@ -385,21 +469,6 @@ def admin_save_github():
     threading.Thread(target=_run, daemon=True).start()
     flash("Save to GitHub started. Check logs in a few seconds.")
     return redirect(url_for("admin"))
-
-@app.route("/admin/git-debug")
-def admin_git_debug():
-    if not session.get("admin"): abort(403)
-    import subprocess
-    out = []
-    for cmd in [
-        ["git", "-C", GIT_REPO_DIR, "remote", "-v"],
-        ["git", "-C", GIT_REPO_DIR, "log", "--oneline", "-10"],
-        ["git", "-C", GIT_REPO_DIR, "status"],
-        ["git", "-C", GIT_REPO_DIR, "branch", "-vv"],
-    ]:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        out.append(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}")
-    return Response("\n\n".join(out), mimetype="text/plain")
 
 
 @app.route("/logout")
@@ -514,11 +583,11 @@ T["index.html"] = """{% extends "base.html" %}
 {% if not (q or category or town or heading) %}<div class="hero"><img src="/static/logo.jpg" alt="{{ site }}"><p>{{ tagline }}</p></div>{% endif %}
 <form class="search" action="/"><input name="q" value="{{ q }}" placeholder="Search e.g. butchery, pharmacy, hotel">
 <select name="category"><option value="">All categories</option>{% for c in categories %}<option {{ 'selected' if c==category }}>{{ c }}</option>{% endfor %}</select>
-<select name="town"><option value="">All towns</option>{% for t in towns %}<option {{ 'selected' if t==town }}>{{ t }}</option>{% endfor %}</select>
+<select name="district"><option value="">All districts</option>{% for t in districts %}<option {{ 'selected' if t==district }}>{{ t }}</option>{% endfor %}</select>
 <button>Search</button></form>
 <h2>{{ heading or ('Results' if (q or category or town) else 'Businesses in Lesotho') }}
   <small>({{ pg.total }})</small></h2>
-{% set qs = ('q=' ~ (q|urlencode) ~ '&category=' ~ (category|urlencode) ~ '&town=' ~ (town|urlencode) ~ '&') %}
+{% set qs = ('q=' ~ (q|urlencode) ~ '&category=' ~ (category|urlencode) ~ '&district=' ~ (district|urlencode) ~ '&') %}
 <div class="grid"><div>
 {% for r in rows %}
  {% if loop.index == 4 %}<div class="card">{% include "adslot.html" %}</div>{% endif %}
@@ -546,7 +615,7 @@ T["business.html"] = """{% extends "base.html" %}
 {% block body %}<div class="card"><h1>{{ b.name }}
 {% if b.featured %}<span class="badge">FEATURED</span>{% endif %}
 {% if b.status != 'approved' %}<span class="pending-badge">PENDING</span>{% endif %}</h1>
-<p class="meta">{{ b.category or '' }}{% if b.town %} &middot; <a href="/browse/{{ b.category }}/{{ b.town }}">more in {{ b.town }}</a>{% endif %}</p>
+<p class="meta">{{ b.category or '' }}{% if b.town %} &middot; <a href="/browse/{{ b.category }}/{{ b.town }}">more in {{ b.town }} district</a>{% endif %}</p>
 {% if b.description %}<p>{{ b.description }}</p>{% endif %}
 {% if b.address %}<p><b>Address:</b> {{ b.address }}</p>{% endif %}
 {% if b.phone %}<p><a class="btn" href="tel:{{ b.phone }}">Call {{ b.phone }}</a></p>{% endif %}
@@ -565,7 +634,7 @@ T["add.html"] = """{% extends "base.html" %}{% block body %}<div class="card"><h
 <input class="hp" name="website_hp" tabindex="-1" autocomplete="off">
 <label>Business name *</label><input name="name" required maxlength="120">
 <label>Category</label><select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select>
-<label>Town</label><select name="town">{% for t in towns %}<option>{{ t }}</option>{% endfor %}</select>
+<label>District</label><select name="district">{% for t in districts %}<option>{{ t }}</option>{% endfor %}</select>
 <label>Description</label><textarea name="description" rows="3" maxlength="500"></textarea>
 <label>Address</label><input name="address" maxlength="200">
 <label>Phone</label><input name="phone" maxlength="40">
@@ -662,75 +731,10 @@ _git_lock   = None
 
 def _git_autosave_once():
     """Stage, commit, push. Silent on failure. Returns True if pushed."""
-    # Ensure Git identity exists (Render container has none by default)
-    subprocess.run(
-        ["git", "-C", GIT_REPO_DIR, "config", "user.email", "autosave@khoebo.local"],
-        capture_output=True, text=True, timeout=30)
-    subprocess.run(
-        ["git", "-C", GIT_REPO_DIR, "config", "user.name", "Khoebo Autosave"],
-        capture_output=True, text=True, timeout=30)
-
     try:
         if not os.path.isdir(os.path.join(GIT_REPO_DIR, ".git")):
             log.warning("git autosave: not a git repo at %s", GIT_REPO_DIR)
             return False
-
-        # Always ensure 'origin' exists before anything else
-        r = subprocess.run(
-            ["git", "-C", GIT_REPO_DIR, "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=30)
-        if r.returncode != 0:
-            # origin missing — try to add it
-            if not GIT_REPO_URL:
-                log.warning(
-                    "git autosave: origin missing and GIT_REPO_URL not set "
-                    "(token=%s user=%s url=%s)",
-                    bool(GIT_TOKEN), GIT_USERNAME, bool(GIT_REPO_URL))
-                return False       
-        r = subprocess.run(
-            ["git", "-C", GIT_REPO_DIR, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, timeout=30)
-        current_branch = (r.stdout or "").strip()
-        if current_branch == "HEAD":
-            # Detached — checkout the target branch (create it if it doesn't exist)
-            r = subprocess.run(
-                ["git", "-C", GIT_REPO_DIR, "checkout", GIT_BRANCH],
-                capture_output=True, text=True, timeout=30)
-            if r.returncode != 0:
-                # branch doesn't exist locally — create it from current detached HEAD
-                subprocess.run(
-                    ["git", "-C", GIT_REPO_DIR, "checkout", "-B", GIT_BRANCH],
-                    capture_output=True, text=True, timeout=30)
-            log.info("git autosave: switched from detached HEAD to %s", GIT_BRANCH)
-
-
-
-
-          
-            subprocess.run(
-                ["git", "-C", GIT_REPO_DIR, "remote", "add", "origin", GIT_REPO_URL],
-                capture_output=True, text=True, timeout=30)
-            log.info("git autosave: added origin remote")
-          
-
-
-
-      
-
-        # If auth vars present, set origin URL with token embedded
-        if GIT_TOKEN and GIT_USERNAME and GIT_REPO_URL:
-            auth_url = GIT_REPO_URL.replace(
-                "https://",
-                f"https://{GIT_USERNAME}:{GIT_TOKEN}@"
-            )
-            subprocess.run(
-                ["git", "-C", GIT_REPO_DIR, "remote", "set-url", "origin", auth_url],
-                capture_output=True, text=True, timeout=30)
-        else:
-            log.info(
-                "git autosave: auth vars incomplete "
-                "(token=%s user=%s url=%s) — pushing without auth",
-                bool(GIT_TOKEN), GIT_USERNAME, bool(GIT_REPO_URL))
 
         r = subprocess.run(
             ["git", "-C", GIT_REPO_DIR, "add", "-A"],
@@ -754,6 +758,16 @@ def _git_autosave_once():
         if r.returncode != 0:
             log.warning("git commit failed: %s", (r.stderr or r.stdout)[-200:])
             return False
+
+                # PUSH-ON-WRITE AUTH: set remote URL with token before pushing
+        if GIT_TOKEN and GIT_USERNAME and GIT_REPO_URL:
+            auth_url = GIT_REPO_URL.replace(
+                "https://",
+                f"https://{GIT_USERNAME}:{GIT_TOKEN}@"
+            )
+            subprocess.run(
+                ["git", "-C", GIT_REPO_DIR, "remote", "set-url", "origin", auth_url],
+                capture_output=True, text=True, timeout=30)
 
         r = subprocess.run(
             ["git", "-C", GIT_REPO_DIR, "push", "origin", GIT_BRANCH],
@@ -819,6 +833,9 @@ import admin_tools; admin_tools.register(app)
 import mapping; mapping.register(app)
 if __name__ == "__main__":
     init_db()
+    with app.app_context():
+        _geofence_sweep()      # FINAL PATCH: clean outside listings on boot
+        _auto_approve_sync()   # FINAL PATCH: approve any leftover in-Lesotho syncs
     if osm_sync and os.environ.get("OSM_SYNC", "1").lower() in ("1", "true", "yes"):
         osm_sync.start_background_sync()
     start_git_autosave()
